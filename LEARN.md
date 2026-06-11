@@ -30,6 +30,12 @@ the real line numbers so you can open the file alongside.
 12. [How a real install flows end to end](#part-12--end-to-end)
 13. [Glossary & cheat sheet](#part-13--glossary)
 14. [Exercises](#part-14--exercises)
+15. [Further reading & references](#part-15--further-reading--references)
+
+> **Accuracy note.** The Nix claims in this doc were fact-checked against the
+> official Nix/Nixpkgs/NixOS manuals, the osu! wiki, and the `ppy/osu` source.
+> Each part ends with a **📚 Learn more** link to the canonical reference, and
+> [Part 15](#part-15--further-reading--references) collects them all.
 
 ---
 
@@ -38,19 +44,27 @@ the real line numbers so you can open the file alongside.
 Three ideas explain almost everything strange about Nix.
 
 **1. The Nix language is a pure, lazy, functional configuration language.**
-- *Pure*: an expression has no side effects. It can't print, mutate a variable,
-  or read the clock. It just **evaluates to a value**. The same input always
-  gives the same output.
+- *Pure*: by default an expression has no side effects. It can't print, mutate a
+  variable, or read the clock. It just **evaluates to a value**, and the same
+  input always gives the same output. (There are deliberate escape hatches —
+  `--impure`, `builtins.getEnv`, `builtins.currentTime`, import-from-derivation —
+  but purity is the default *and* the convention.)
 - *Lazy*: nothing is computed until it's actually needed. You can describe a
   100 GB build and, if no one asks for its result, Nix never runs it.
 - *Functional*: functions are values, there are no statements, no loops — you
   transform data with functions like `map` and `filter`.
 
-**2. The Nix store is a content-addressed cache of build results.**
-Everything Nix builds lands in `/nix/store/<hash>-<name>`. The `<hash>` is
-derived from *all the inputs* that produced it. Change any input → different
-hash → different path. Two things with the same inputs share one path. This is
-why Nix builds are reproducible and cacheable.
+**2. The Nix store caches build results, addressed by their inputs.**
+Everything Nix builds lands in `/nix/store/<hash>-<name>`. By default that
+`<hash>` is **input-addressed**: it's computed from the build recipe and *all of
+its inputs* — *before* the output even exists — **not** from the output's bytes.
+Change any input → different hash → different path; identical inputs → one shared
+path. (Truly *content*-addressed outputs, where the hash comes from the produced
+bytes, are an opt-in experimental feature — `ca-derivations`.) This input
+addressing is why Nix builds are reproducible and cacheable.
+
+📚 Learn more: [nix.dev — Nix language tutorial](https://nix.dev/tutorials/nix-language) ·
+[Nix manual — store object content-address](https://nix.dev/manual/nix/stable/store/store-object/content-address)
 
 **3. A *derivation* is a recipe for one build step.**
 The Nix language doesn't build anything. It **evaluates** to a data structure
@@ -105,6 +119,10 @@ Some output names are **conventions the `nix` CLI knows about**:
 Note the `<system>` level (e.g. `x86_64-linux`, `aarch64-darwin`): a built
 package is specific to a CPU+OS, so those outputs are organized per system.
 Modules are just code (system-agnostic), so they are **not** nested per system.
+
+📚 Learn more: [nix.dev — Flakes concept](https://nix.dev/concepts/flakes) ·
+[Nix manual — `nix flake` (outputs schema & lock files)](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-flake) ·
+[NixOS wiki — Flakes](https://wiki.nixos.org/wiki/Flakes)
 
 ---
 
@@ -263,6 +281,10 @@ import ./lib.nix { inherit lib; }   # load lib.nix (a function) and call it
 
 You'll meet each where it's used.
 
+📚 Learn more: [Nix manual — language](https://nix.dev/manual/nix/stable/language/) ·
+[Nix manual — string literals & escaping](https://nix.dev/manual/nix/stable/language/string-literals) ·
+[noogle.dev — search any `lib`/`builtins` function](https://noogle.dev)
+
 ---
 
 ## Part 4 — `flake.nix` line by line
@@ -384,9 +406,13 @@ This is the entry point. Open `flake.nix`.
 - `forAllSystems (system: …)` fills in all four systems.
 - `nixpkgs.legacyPackages.${system}` is the giant attribute set of all nixpkgs
   packages **for that system**. (`${system}` is dynamic attribute access — the
-  key comes from a variable.) It's called *legacy* because flakes prefer
-  `nixpkgs.packages`, but nixpkgs is too big to expose that way, so the whole
-  package set lives under `legacyPackages`. Think of `pkgs` as "all of nixpkgs".
+  key comes from a variable.) Why *legacy*? The standard `packages.<system>`
+  output must be a **flat** attribute set of derivations, but nixpkgs's top level
+  is huge and **deeply nested**; fully traversing it for commands like
+  `nix flake show`/`check` would be prohibitively slow. `legacyPackages` is the
+  conventional escape hatch the CLI treats specially (it skips that deep
+  evaluation), letting nixpkgs expose its nested set anyway. Think of `pkgs` as
+  "all of nixpkgs".
 - We re-export the upstream `osu-lazer-bin` as both `default` and its own name,
   so `nix build .#osu-lazer-bin` works. `inherit (pkgs) osu-lazer-bin;` =
   `osu-lazer-bin = pkgs.osu-lazer-bin;` (statix prefers the `inherit` form).
@@ -417,8 +443,13 @@ This is the entry point. Open `flake.nix`.
   derivation that just runs `script` in a sandbox. It's the simplest way to "run
   a command and capture the result".
 - `nativeBuildInputs = [ pkgs.nixfmt ]` puts the `nixfmt` binary on `$PATH`
-  during the build. (`nativeBuildInputs` = tools that run *on the build machine*,
-  as opposed to `buildInputs` = libraries that end up in the output.)
+  during the build. The precise distinction (it only matters under
+  cross-compilation) is about **platform**, not "tools vs libraries":
+  `nativeBuildInputs` are deps that **run on the build machine**
+  (`depsBuildHost`), whereas `buildInputs` are deps that run on the **host**
+  machine where the output executes (`depsHostTarget`). For an ordinary native
+  build the tools-vs-libraries heuristic happens to coincide, but the platform
+  offset is the actual rule.
 - The script is an indented string. `cd ${src}` enters the store copy of our
   source (recall `src` is a path → copied to the store → interpolates to
   `/nix/store/…`). `nixfmt --check` exits non-zero if any file isn't formatted,
@@ -542,6 +573,11 @@ This is the entry point. Open `flake.nix`.
 That's the entire public surface: **modules** (the feature), **packages**
 (convenience re-exports), **checks** (CI gates), **formatter** (`nix fmt`).
 
+📚 Learn more: [`nix flake check` reference](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-flake-check) ·
+[Nixpkgs manual — `legacyPackages` rationale](https://github.com/NixOS/nixpkgs/blob/master/flake.nix) ·
+[Nixpkgs manual — trivial builders (`runCommand`/`writeText`)](https://nixos.org/manual/nixpkgs/stable/#chap-trivial-builders) ·
+[`lib.fileset` tutorial](https://nix.dev/tutorials/working-with-local-files)
+
 ---
 
 ## Part 5 — The module system
@@ -574,7 +610,13 @@ Two helpers you'll see:
 - **`lib.mkOption { type; default; description; … }`** declares one option.
 - **`lib.mkIf cond { … }`** makes a whole config block conditional. It's not a
   plain `if` because the module system needs to see the structure even when
-  `cond` is false (for merging/laziness). `mkIf false { … }` contributes nothing.
+  `cond` is false (for merging/laziness). A plain `if` would force the condition
+  *before* option values are known, which causes infinite recursion in the
+  module fixpoint; `mkIf` defers it. `mkIf false { … }` contributes nothing.
+
+📚 Learn more: [nix.dev — module system tutorial](https://nix.dev/tutorials/module-system/) ·
+[NixOS manual — writing modules](https://nixos.org/manual/nixos/stable/#sec-writing-modules) ·
+[NixOS manual — option types](https://nixos.org/manual/nixos/stable/#sec-option-types)
 
 ---
 
@@ -936,6 +978,15 @@ modules install.
 
 That's the whole engine. Everything else just calls `mkPackage`.
 
+📚 Learn more:
+[option types — `submodule`](https://nixos.org/manual/nixos/stable/#section-option-types-submodule) ·
+[`mkEnableOption`](https://noogle.dev/f/lib/options/mkEnableOption) ·
+[fetchers — `fetchurl` & fixed-output derivations](https://nixos.org/manual/nixpkgs/stable/#chap-pkgs-fetchers) ·
+[Nix manual — advanced attributes (`outputHash*`)](https://nix.dev/manual/nix/stable/language/advanced-attributes) ·
+[`symlinkJoin` & trivial builders](https://nixos.org/manual/nixpkgs/stable/#chap-trivial-builders) ·
+[`lib.escapeShellArg`](https://noogle.dev/f/lib/strings/escapeShellArg) ·
+[path string-interpolation copies to the store](https://nix.dev/manual/nix/stable/language/string-interpolation)
+
 ---
 
 ## Part 7 — the two thin modules
@@ -1063,12 +1114,22 @@ exec "$OSU_REAL_BIN" ${to_import[@]+"${to_import[@]}"} "$@"
 - `exec` replaces this process with osu! (no leftover shell).
 - `${to_import[@]+"${to_import[@]}"}` is the safe way to expand a possibly-empty
   array under `set -u`. It means "if the array is set, expand all elements as
-  separate quoted words; otherwise expand to nothing". Without this guard, an
-  empty `"${to_import[@]}"` would trip `set -u` on some bash versions.
+  separate quoted words; otherwise expand to nothing". Without this guard, a bare
+  empty `"${to_import[@]}"` raised an "unbound variable" error under `nounset` on
+  bash before **4.4** (fixed in 4.4); the `+`-expansion idiom is portable
+  regardless of version.
 - `"$@"` forwards the user's own arguments.
 - Net behavior: osu! launches, importing any new beatmaps/skins as leading file
   arguments (osu! treats file args as imports), then proceeds to the menu. With
-  nothing new, it's just a normal launch.
+  nothing new, it's just a normal launch. (In osu!'s source this is
+  `OsuGame.handleStartupImport()`, which runs the import as a non-blocking task
+  so the game still reaches the menu; a second launch forwards its file args to
+  the already-running instance over `ArchiveImportIPCChannel`.)
+
+📚 Learn more:
+[osu! wiki — file storage (Realm DB + content-addressed `files/`)](https://osu.ppy.sh/wiki/en/Client/Release_stream/Lazer/File_storage) ·
+[`ppy/osu` — `OsuGame.cs` `handleStartupImport`](https://github.com/ppy/osu/blob/master/osu.Game/OsuGame.cs) ·
+[BashFAQ 112 — empty arrays under `set -u`](https://mywiki.wooledge.org/BashFAQ/112)
 
 ---
 
@@ -1267,6 +1328,10 @@ Why it matters:
 
 If you can place any given expression on this table, you understand it.
 
+📚 Learn more: [Nix manual — the store](https://nix.dev/manual/nix/stable/store/) ·
+[Nix manual — derivations](https://nix.dev/manual/nix/stable/language/derivations) ·
+[import-from-derivation (when eval *does* build)](https://nix.dev/manual/nix/stable/language/import-from-derivation)
+
 ---
 
 ## Part 12 — end to end
@@ -1357,3 +1422,45 @@ Try these to cement the concepts (each maps to a part above):
 
 When you can do all five without looking things up, you know this codebase — and
 a solid slice of practical Nix.
+
+---
+
+## Part 15 — Further reading & references
+
+Curated, mostly-official sources. These are the references this document was
+checked against; start with **nix.dev** (the official learning portal) and reach
+for the manuals when you want the exact rule.
+
+### Nix language
+- [nix.dev — Nix language tutorial](https://nix.dev/tutorials/nix-language) — the best hands-on first read.
+- [Nix reference manual — Language](https://nix.dev/manual/nix/stable/language/) — syntax, [string literals/escaping](https://nix.dev/manual/nix/stable/language/string-literals), [string interpolation](https://nix.dev/manual/nix/stable/language/string-interpolation), [builtins](https://nix.dev/manual/nix/stable/language/builtins).
+- [noogle.dev](https://noogle.dev) — searchable index of every `lib.*` and `builtins.*` function (great for `genAttrs`, `concatMapStringsSep`, `escapeShellArg`, …).
+
+### Flakes
+- [nix.dev — Flakes concept](https://nix.dev/concepts/flakes) — what/why.
+- [Nix manual — `nix flake`](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-flake) — outputs schema, `flake.lock` format, input pinning.
+- [`nix flake check`](https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-flake-check) — what it builds vs only evaluates.
+- [NixOS wiki — Flakes](https://wiki.nixos.org/wiki/Flakes) — practical recipes.
+
+### Derivations & the store
+- [Nix manual — Store](https://nix.dev/manual/nix/stable/store/) — store objects and **input- vs content-addressing** (the correction to Part 1).
+- [Nix manual — Derivations](https://nix.dev/manual/nix/stable/language/derivations) and [advanced attributes](https://nix.dev/manual/nix/stable/language/advanced-attributes) — `outputHash*` / fixed-output derivations (why `fetchurl` needs a hash).
+- [RFC 0062 — content-addressed paths](https://github.com/NixOS/rfcs/blob/master/rfcs/0062-content-addressed-paths.md) — the opt-in CA-derivations feature.
+
+### Module system / NixOS options
+- [nix.dev — Module system tutorial](https://nix.dev/tutorials/module-system/) — `mkIf`, the fixpoint, merging.
+- [NixOS manual — Writing modules](https://nixos.org/manual/nixos/stable/#sec-writing-modules) and [Option types](https://nixos.org/manual/nixos/stable/#sec-option-types) (incl. [`submodule`](https://nixos.org/manual/nixos/stable/#section-option-types-submodule)).
+
+### Nixpkgs builders & dependencies
+- [Trivial builders](https://nixos.org/manual/nixpkgs/stable/#chap-trivial-builders) — `runCommand`, `writeText`, `writeShellScript`, `symlinkJoin`.
+- [Fetchers](https://nixos.org/manual/nixpkgs/stable/#chap-pkgs-fetchers) — `fetchurl` & friends.
+- [Cross-compilation — dependency categorization](https://nixos.org/manual/nixpkgs/stable/#ssec-cross-dependency-categorization) — the real `nativeBuildInputs` vs `buildInputs` rule (the correction to Part 4).
+- [Working with local files (`lib.fileset`)](https://nix.dev/tutorials/working-with-local-files) — what `src` in `flake.nix` is doing.
+
+### home-manager
+- [home-manager manual](https://nix-community.github.io/home-manager/) and [options search](https://nix-community.github.io/home-manager/options.xhtml) (e.g. `home.packages`).
+
+### osu!lazer
+- [osu! wiki — File storage (lazer)](https://osu.ppy.sh/wiki/en/Client/Release_stream/Lazer/File_storage) — Realm DB, SHA-256 content-addressed `files/`, no Songs/Skins folders, `~/.local/share/osu`.
+- [`ppy/osu` source](https://github.com/ppy/osu) — [`osu.Game/OsuGame.cs`](https://github.com/ppy/osu/blob/master/osu.Game/OsuGame.cs) (`handleStartupImport`) and [`osu.Desktop/OsuGameDesktop.cs`](https://github.com/ppy/osu/blob/master/osu.Desktop/OsuGameDesktop.cs) (import IPC channels).
+- [`osu-lazer-bin` in nixpkgs](https://github.com/NixOS/nixpkgs/tree/nixos-26.05/pkgs/by-name/os/osu-lazer-bin) — the package this flake wraps.
